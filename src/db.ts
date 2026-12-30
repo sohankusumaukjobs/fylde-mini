@@ -9,6 +9,8 @@ export const db = {
   products: [] as Product[],
   orders: [] as Order[],
   users: [] as User[],
+  /** Referred user IDs whose referrer has already received the one-time reward. */
+  referralRewards: new Set<string>(),
   nextOrderId: 1,
 };
 
@@ -27,6 +29,7 @@ export function resetDb(): void {
     { id: "u_bob", name: "Bob", credit: "0.00", referredBy: "u_alice" },
   ];
   db.orders = [];
+  db.referralRewards = new Set<string>();
   db.nextOrderId = 1;
 }
 

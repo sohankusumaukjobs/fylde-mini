@@ -1,10 +1,13 @@
-import { Hono } from "hono";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { Hono, type MiddlewareHandler } from "hono";
 import { z } from "zod";
 import { DELIVERY_FEE, db } from "./db";
 import {
   computeTotals,
+  formatPence,
   isPriceLockActive,
   lastSinglePenDispatch,
+  moneyToPence,
   unitPriceFor,
 } from "./lib/pricing";
 import type { Order, OrderLine } from "./types";
@@ -13,28 +16,31 @@ type Env = { Variables: { userId: string } };
 
 export const app = new Hono<Env>();
 
-/** Referrer reward: GBP 5 credit when the friend's FIRST order is paid. */
-const REFERRAL_REWARD = 5;
+/** Referrer reward: GBP 5.00 credit (in integer pence) when the friend's FIRST order is paid. */
+const REFERRAL_REWARD_PENCE = 500;
 /** Shared secret the payment provider sends with every webhook (mock). */
 export const WEBHOOK_SECRET = "test-secret";
 
+function isValidWebhookSecret(provided: string | undefined): boolean {
+  if (provided === undefined) return false;
+  // Hash both sides so timingSafeEqual compares fixed 32-byte buffers without leaking secret length.
+  const expectedDigest = createHash("sha256").update(WEBHOOK_SECRET, "utf8").digest();
+  const providedDigest = createHash("sha256").update(provided, "utf8").digest();
+  return timingSafeEqual(expectedDigest, providedDigest);
+}
+
 // Auth (mock): the logged-in user's id arrives in the x-user-id header
-app.use("/orders/*", async (c, next) => {
+const requireAuth: MiddlewareHandler<Env> = async (c, next) => {
   const userId = c.req.header("x-user-id");
   if (!userId || !db.users.some((u) => u.id === userId)) {
     return c.json({ error: "Unauthorised" }, 401);
   }
   c.set("userId", userId);
   await next();
-});
-app.use("/orders", async (c, next) => {
-  const userId = c.req.header("x-user-id");
-  if (!userId || !db.users.some((u) => u.id === userId)) {
-    return c.json({ error: "Unauthorised" }, 401);
-  }
-  c.set("userId", userId);
-  await next();
-});
+};
+
+app.use("/orders/*", requireAuth);
+app.use("/orders", requireAuth);
 
 // Products
 app.get("/products", (c) => c.json({ data: db.products }));
@@ -44,8 +50,8 @@ const createOrderSchema = z.object({
   lines: z
     .array(
       z.object({
-        productId: z.number(),
-        quantity: z.number(),
+        productId: z.number().int().positive(),
+        quantity: z.number().int().min(1).max(1000),
       }),
     )
     .min(1),
@@ -88,11 +94,19 @@ app.post("/orders", async (c) => {
   return c.json({ data: order }, 201);
 });
 
-// View one order
+// View one order (strictly scoped to its owner; returns 404 to prevent ID enumeration)
 app.get("/orders/:id", (c) => {
-  const id = Number(c.req.param("id"));
+  const userId = c.get("userId");
+  const rawId = c.req.param("id");
+  if (!/^\d+$/.test(rawId)) return c.json({ error: "Not found" }, 404);
+  const id = Number(rawId);
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    return c.json({ error: "Not found" }, 404);
+  }
   const order = db.orders.find((o) => o.id === id);
-  if (!order) return c.json({ error: "Not found" }, 404);
+  if (!order || order.userId !== userId) {
+    return c.json({ error: "Not found" }, 404);
+  }
   return c.json({ data: order });
 });
 
@@ -100,13 +114,13 @@ app.get("/orders/:id", (c) => {
 // Providers retry webhooks (timeouts, network errors), so the same event can
 // arrive more than once.
 const webhookSchema = z.object({
-  orderId: z.number(),
-  paymentId: z.string().min(1),
+  orderId: z.number().int().positive(),
+  paymentId: z.string().trim().min(1),
   status: z.enum(["paid", "failed"]),
 });
 
 app.post("/webhooks/payment", async (c) => {
-  if (c.req.header("x-webhook-secret") !== WEBHOOK_SECRET) {
+  if (!isValidWebhookSecret(c.req.header("x-webhook-secret"))) {
     return c.json({ error: "Unauthorised" }, 401);
   }
   const parsed = webhookSchema.safeParse(await c.req.json().catch(() => null));
@@ -115,16 +129,50 @@ app.post("/webhooks/payment", async (c) => {
   const order = db.orders.find((o) => o.id === parsed.data.orderId);
   if (!order) return c.json({ error: "Not found" }, 404);
 
-  if (parsed.data.status === "paid") {
-    order.status = "paid";
-    order.paymentId = parsed.data.paymentId;
+  if (parsed.data.status === "failed") {
+    // Keep pending orders retryable and never downgrade paid/dispatched orders.
+    return c.json({ ok: true });
+  }
 
-    const customer = db.users.find((u) => u.id === order.userId);
-    if (customer?.referredBy) {
-      const referrer = db.users.find((u) => u.id === customer.referredBy);
-      if (referrer) {
-        referrer.credit = (Number(referrer.credit) + REFERRAL_REWARD).toFixed(2);
-      }
+  // Reject reusing a paymentId that already settled a different order.
+  const paymentAlreadyUsed = db.orders.some(
+    (o) => o.id !== order.id && o.paymentId === parsed.data.paymentId,
+  );
+  if (paymentAlreadyUsed) {
+    return c.json({ error: "Payment already applied to another order" }, 409);
+  }
+
+  // Only transition pending -> paid once. Replays never overwrite status/paymentId
+  // or trigger referral rewards again; cancelled orders are never resurrected.
+  if (order.status !== "pending") {
+    if (order.paymentId === parsed.data.paymentId && (order.status === "paid" || order.status === "dispatched")) {
+      return c.json({ ok: true, duplicate: true });
+    }
+    return c.json({ ok: true, ignored: true });
+  }
+
+  order.status = "paid";
+  order.paymentId = parsed.data.paymentId;
+
+  const customer = db.users.find((u) => u.id === order.userId);
+  const hasPriorPaidOrder = db.orders.some(
+    (o) =>
+      o.id !== order.id &&
+      o.userId === order.userId &&
+      (o.paymentId !== null || o.status === "paid" || o.status === "dispatched"),
+  );
+  if (
+    customer?.referredBy &&
+    customer.referredBy !== customer.id &&
+    !db.referralRewards.has(customer.id) &&
+    !hasPriorPaidOrder
+  ) {
+    const referrer = db.users.find((u) => u.id === customer.referredBy);
+    if (referrer) {
+      referrer.credit = formatPence(
+        moneyToPence(referrer.credit) + REFERRAL_REWARD_PENCE,
+      );
+      db.referralRewards.add(customer.id);
     }
   }
   return c.json({ ok: true });
