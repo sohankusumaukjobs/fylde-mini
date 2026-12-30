@@ -1,6 +1,6 @@
 # fylde-mini
 
-Completed solution for the `fylde-mini` backend engineering assessment: pricing & API bug fixes (Part 1), UK timezone-aware `nextDispatchDate` implementation (Part 2), and written engineering answers (Part 3).
+Completed solution for the `fylde-mini` backend engineering assessment: pricing & API bug fixes (Part 1) and UK timezone-aware `nextDispatchDate` implementation (Part 2).
 
 ## Quick start
 
@@ -50,9 +50,6 @@ Remove-Item Env:TZ -ErrorAction SilentlyContinue
 - Validates `approvedAt` (throws `RangeError` for invalid `Date`).
 - Expanded `test/dispatch.test.ts` to 16 tests covering GMT/BST midday cutoffs (`11:59:59.999` vs `12:00:00.000`), late-night UTC crossing UK midnight during BST, spring-forward (`2027-03-28`) and fall-back (`2027-10-31`) transitions, Christmas/New Year/Easter closures, morning approvals on closed weekdays, unsorted/duplicate closures, leap day (`2028-02-29`), and invalid dates.
 
-### Part 3 — Written answers
-See [`SUBMISSION.md`](./SUBMISSION.md) for the form-ready answers to Q1–Q4 and the Part 1/Part 2 summary notes.
-
 ## Git history
 
 The initial starter code was committed untouched first (`ac11f1e`), followed by focused commits per area:
@@ -64,3 +61,4 @@ The initial starter code was committed untouched first (`ac11f1e`), followed by 
 6. `docs: add README and submission answers`
 7. `fix: log/store payment anomalies, return 200 on reused paymentId, correct HMRC 17.6 citation, soften AI disclosure`
 8. `fix: guard computeTotals against safe-integer overflow, drop arbitrary 1,000-item cap, and add cross-audit tests`
+9. `docs: remove SUBMISSION.md and Part 3 section from README`
