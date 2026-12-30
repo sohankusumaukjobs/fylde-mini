@@ -51,7 +51,7 @@ const createOrderSchema = z.object({
     .array(
       z.object({
         productId: z.number().int().positive(),
-        quantity: z.number().int().min(1).max(1000),
+        quantity: z.number().int().positive(),
       }),
     )
     .min(1),
@@ -79,7 +79,15 @@ app.post("/orders", async (c) => {
     });
   }
 
-  const totals = computeTotals(lines, db.products, DELIVERY_FEE);
+  let totals;
+  try {
+    totals = computeTotals(lines, db.products, DELIVERY_FEE);
+  } catch (err) {
+    if (err instanceof RangeError) {
+      return c.json({ error: "Invalid quantity or order total too large" }, 400);
+    }
+    throw err;
+  }
   const order: Order = {
     id: db.nextOrderId++,
     userId,

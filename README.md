@@ -8,7 +8,7 @@ Requires Node.js 18+ and `pnpm` (or `npm`).
 
 ```bash
 npm install
-npm test            # 59 tests across pricing, API, and dispatch
+npm test            # 64 tests across pricing, API, and dispatch
 npm run check-types # strict TypeScript check (no errors)
 npm run dev         # API on http://localhost:3002
 ```
@@ -41,7 +41,7 @@ Remove-Item Env:TZ -ErrorAction SilentlyContinue
   - Fixed IDOR / broken object-level authorization in `GET /orders/:id` by checking `order.userId === userId` and returning `404` when unowned or missing (preventing cross-patient health data exposure and ID enumeration).
   - Made `POST /webhooks/payment` idempotent with state-transition guards: only `pending -> paid` transitions occur once; replays do not re-credit the referrer, overwrite `paymentId`, downgrade `dispatched` back to `paid`, or resurrect `cancelled` orders. Unexpected `"paid"` webhooks (reused `paymentId` across another order, mismatched `paymentId` on an already-paid/dispatched order, or late `"paid"` on a `cancelled` order) return `200 { ok: true, ignored: true }` to avoid provider retry loops while being stored in `db.paymentAnomalies` and logged as structured warnings for ops/refund review. `failed` webhooks leave `pending` orders retryable without downgrading paid/dispatched orders.
   - Enforced once-only referral rewards on the referred customer's **first** paid order (tracked via `db.referralRewards` plus prior-order check so cancelled first orders or pre-seeded paid orders do not re-trigger credit), guarded self-referrals, and added rewards in integer pence.
-  - Tightened Zod & route validation (`productId` positive int, `quantity` int 1–1000, `orderId` positive int, trimmed non-empty `paymentId`, strict decimal regex on `/orders/:id`), deduplicated auth middleware into `requireAuth`, and used SHA-256 + `crypto.timingSafeEqual` for webhook secret comparison.
+  - Tightened Zod & route validation (`productId` positive int, `quantity` positive int with safe-integer overflow checks returning `400` instead of an arbitrary 1,000-item cap, `orderId` positive int, trimmed non-empty `paymentId`, strict decimal regex on `/orders/:id`), deduplicated auth middleware into `requireAuth`, and used SHA-256 + `crypto.timingSafeEqual` for webhook secret comparison.
 
 ### Part 2 — `nextDispatchDate`
 - Implemented `nextDispatchDate(approvedAt, closures)` in `src/lib/dispatch.ts` with zero extra dependencies.
@@ -63,3 +63,4 @@ The initial starter code was committed untouched first (`ac11f1e`), followed by 
 5. `feat(dispatch): implement Europe/London nextDispatchDate with edge-case tests`
 6. `docs: add README and submission answers`
 7. `fix: log/store payment anomalies, return 200 on reused paymentId, correct HMRC 17.6 citation, soften AI disclosure`
+8. `fix: guard computeTotals against safe-integer overflow, drop arbitrary 1,000-item cap, and add cross-audit tests`

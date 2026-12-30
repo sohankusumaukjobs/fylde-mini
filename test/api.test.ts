@@ -115,13 +115,34 @@ describe("API", () => {
     expect(res.status).toBe(400);
   });
 
+  it("never applies another customer's price lock", async () => {
+    db.orders.push({
+      id: db.nextOrderId++,
+      userId: "u_alice",
+      status: "dispatched",
+      lines: [{ productId: 1, quantity: 1, unitPrice: "149.00" }],
+      subtotal: "149.00",
+      vat: "0.00",
+      delivery: "4.99",
+      total: "153.99",
+      createdAt: new Date(Date.now() - 6 * DAY),
+      dispatchedAt: new Date(Date.now() - 5 * DAY),
+      paymentId: "pay_alice",
+    });
+
+    const bobOrder = await placeOrder("u_bob", [{ productId: 1, quantity: 1 }]);
+    expect(bobOrder.subtotal).toBe("149.00");
+    expect(bobOrder.total).toBe("153.99");
+  });
+
   it("rejects invalid order quantities and product IDs", async () => {
     const badBodies = [
       { lines: [] },
       { lines: [{ productId: 1, quantity: 0 }] },
       { lines: [{ productId: 1, quantity: -2 }] },
       { lines: [{ productId: 1, quantity: 1.5 }] },
-      { lines: [{ productId: 1, quantity: 1001 }] },
+      { lines: [{ productId: 2, quantity: 1 }, { productId: 1, quantity: -1 }] },
+      { lines: [{ productId: 1, quantity: 1e14 }] },
       { lines: [{ productId: 1.5, quantity: 1 }] },
       { lines: [{ productId: -1, quantity: 1 }] },
     ];
@@ -129,6 +150,12 @@ describe("API", () => {
       const res = await post("/orders", body, { "x-user-id": "u_alice" });
       expect(res.status).toBe(400);
     }
+  });
+
+  it("does not enforce an arbitrary 1,000-item limit when arithmetic stays safe", async () => {
+    const order = await placeOrder("u_alice", [{ productId: 4, quantity: 1001 }]);
+    expect(order.subtotal).toBe("3503.50");
+    expect(order.total).toBe("3508.49");
   });
 });
 
@@ -144,12 +171,17 @@ describe("Order access control (IDOR prevention)", () => {
     expect(json.data.userId).toBe("u_alice");
   });
 
-  it("prevents a customer from viewing another customer's order", async () => {
+  it("prevents a customer from viewing another customer's order with the same 404 body as a missing order", async () => {
     const aliceOrder = await placeOrder("u_alice", [{ productId: 1, quantity: 1 }]);
-    const res = await app.request(`/orders/${aliceOrder.id}`, {
+    const other = await app.request(`/orders/${aliceOrder.id}`, {
       headers: { "x-user-id": "u_bob" },
     });
-    expect(res.status).toBe(404);
+    const missing = await app.request("/orders/9999", {
+      headers: { "x-user-id": "u_bob" },
+    });
+    expect(other.status).toBe(404);
+    expect(missing.status).toBe(404);
+    expect(await other.json()).toEqual(await missing.json());
   });
 
   it("rejects unauthenticated or unknown-user order reads and malformed IDs", async () => {
@@ -199,6 +231,17 @@ describe("Payment webhooks and referrals", () => {
     await webhook({ orderId: firstOrder.id, paymentId: "pay_bob_1", status: "paid" });
     await webhook({ orderId: secondOrder.id, paymentId: "pay_bob_2", status: "paid" });
 
+    expect(db.users.find((u) => u.id === "u_alice")?.credit).toBe("5.00");
+  });
+
+  it("awards referral credit for the first order paid, even if an older order was abandoned", async () => {
+    const abandoned = await placeOrder("u_bob", [{ productId: 1, quantity: 1 }]);
+    const second = await placeOrder("u_bob", [{ productId: 3, quantity: 1 }]);
+
+    await webhook({ orderId: second.id, paymentId: "pay_bob_2", status: "paid" });
+    expect(db.users.find((u) => u.id === "u_alice")?.credit).toBe("5.00");
+
+    await webhook({ orderId: abandoned.id, paymentId: "pay_bob_1_late", status: "paid" });
     expect(db.users.find((u) => u.id === "u_alice")?.credit).toBe("5.00");
   });
 

@@ -69,6 +69,8 @@ describe("nextDispatchDate (Part 2)", () => {
   // Closures and bank holidays
   it("moves morning approvals on a closed weekday to the next open weekday", () => {
     expect(nextDispatchDate(new Date("2026-12-25T09:00:00Z"), XMAS)).toBe("2026-12-29");
+    // Afternoon approval on a closed weekday must not skip an extra day
+    expect(nextDispatchDate(new Date("2026-12-28T15:00:00Z"), XMAS)).toBe("2026-12-29");
     // Sun 23:30 UTC = Mon 00:30 BST on Spring Bank Holiday
     expect(nextDispatchDate(new Date("2027-05-30T23:30:00Z"), ["2027-05-31"])).toBe("2027-06-01");
   });

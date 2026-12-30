@@ -243,5 +243,45 @@ describe("computeTotals", () => {
     expect(() =>
       computeTotals([{ productId: 999, quantity: 1, unitPrice: "10.00" }], db.products, "4.99"),
     ).toThrow();
+    expect(() =>
+      computeTotals([{ productId: 2, quantity: 1e14, unitPrice: "199.00" }], db.products, "4.99"),
+    ).toThrow(RangeError);
+  });
+
+  it("rounds exact half-penny VAT half-up across a multi-line basket", () => {
+    // 429.15 at 20/120 = 71.525 -> 71.53 (per-line rounding would lose a penny)
+    const t = computeTotals(
+      [
+        { productId: 3, quantity: 1, unitPrice: "88.16" },
+        { productId: 3, quantity: 2, unitPrice: "158.59" },
+        { productId: 3, quantity: 1, unitPrice: "23.81" },
+      ],
+      db.products,
+      "4.99",
+    );
+    expect(t).toEqual({
+      subtotal: "429.15",
+      vat: "71.53",
+      delivery: "4.99",
+      total: "434.14",
+    });
+  });
+
+  it("extracts VAT only from 20%-rated lines in a mixed basket", () => {
+    const t = computeTotals(
+      [
+        { productId: 1, quantity: 1, unitPrice: "149.00" },
+        { productId: 3, quantity: 1, unitPrice: "12.00" },
+        { productId: 4, quantity: 2, unitPrice: "3.50" },
+      ],
+      db.products,
+      "4.99",
+    );
+    expect(t).toEqual({
+      subtotal: "168.00",
+      vat: "3.17",
+      delivery: "4.99",
+      total: "172.99",
+    });
   });
 });

@@ -46,7 +46,7 @@ function extractVatPence(grossPence: number, vatRate: number): number {
   const numerator = grossPence * vatRate;
   const scaled = numerator * 2 + denominator;
   if (!Number.isSafeInteger(scaled)) {
-    throw new Error("VAT calculation exceeded safe integer range");
+    throw new RangeError("VAT calculation exceeded safe integer range");
   }
   return Math.floor(scaled / (denominator * 2));
 }
@@ -136,11 +136,17 @@ export function computeTotals(
       throw new Error(`Negative unit price "${line.unitPrice}" for product ${line.productId}`);
     }
     const linePence = unitPence * line.quantity;
-    subtotalPence += linePence;
-    grossByRate.set(
-      product.vatRate,
-      (grossByRate.get(product.vatRate) ?? 0) + linePence,
-    );
+    const nextSubtotal = subtotalPence + linePence;
+    const nextBucket = (grossByRate.get(product.vatRate) ?? 0) + linePence;
+    if (
+      !Number.isSafeInteger(linePence) ||
+      !Number.isSafeInteger(nextSubtotal) ||
+      !Number.isSafeInteger(nextBucket)
+    ) {
+      throw new RangeError(`Order total exceeded safe integer range for product ${line.productId}`);
+    }
+    subtotalPence = nextSubtotal;
+    grossByRate.set(product.vatRate, nextBucket);
   }
 
   let vatPence = 0;
@@ -149,6 +155,9 @@ export function computeTotals(
   }
 
   const totalPence = subtotalPence + deliveryPence;
+  if (!Number.isSafeInteger(totalPence)) {
+    throw new RangeError("Order total exceeded safe integer range");
+  }
   return {
     subtotal: formatPence(subtotalPence),
     vat: formatPence(vatPence),
