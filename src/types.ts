@@ -47,3 +47,19 @@ export type User = {
   credit: Money;
   referredBy: string | null;
 };
+
+export type PaymentAnomalyReason =
+  | "order_cancelled"
+  | "mismatched_payment_id"
+  | "payment_id_reused";
+
+/** Recorded whenever an unexpected "paid" webhook cannot be applied cleanly. */
+export type PaymentAnomaly = {
+  orderId: number;
+  paymentId: string;
+  reason: PaymentAnomalyReason;
+  orderStatus: OrderStatus;
+  existingPaymentId: string | null;
+  existingOrderId: number | null;
+  receivedAt: Date;
+};

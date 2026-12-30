@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { WEBHOOK_SECRET, app } from "../src/app";
 import { db, resetDb } from "../src/db";
 
@@ -252,35 +252,86 @@ describe("Payment webhooks and referrals", () => {
   });
 
   it("does not overwrite paymentId, regress dispatched orders, or resurrect cancelled orders", async () => {
-    const dispatched = await placeOrder("u_bob", [{ productId: 1, quantity: 1 }]);
-    await webhook({ orderId: dispatched.id, paymentId: "pay_orig", status: "paid" });
-    const record = db.orders.find((o) => o.id === dispatched.id)!;
-    record.status = "dispatched";
-    record.dispatchedAt = new Date("2027-01-10T10:00:00Z");
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const dispatched = await placeOrder("u_bob", [{ productId: 1, quantity: 1 }]);
+      await webhook({ orderId: dispatched.id, paymentId: "pay_orig", status: "paid" });
+      const record = db.orders.find((o) => o.id === dispatched.id)!;
+      record.status = "dispatched";
+      record.dispatchedAt = new Date("2027-01-10T10:00:00Z");
 
-    await webhook({ orderId: dispatched.id, paymentId: "pay_orig", status: "paid" });
-    await webhook({ orderId: dispatched.id, paymentId: "pay_other", status: "paid" });
-    await webhook({ orderId: dispatched.id, paymentId: "pay_orig", status: "failed" });
+      const replay = await webhook({ orderId: dispatched.id, paymentId: "pay_orig", status: "paid" });
+      expect(replay.status).toBe(200);
+      expect(await replay.json()).toEqual({ ok: true, duplicate: true });
 
-    expect(record.status).toBe("dispatched");
-    expect(record.paymentId).toBe("pay_orig");
-    expect(db.users.find((u) => u.id === "u_alice")?.credit).toBe("5.00");
+      const mismatched = await webhook({ orderId: dispatched.id, paymentId: "pay_other", status: "paid" });
+      expect(mismatched.status).toBe(200);
+      expect(await mismatched.json()).toEqual({ ok: true, ignored: true });
 
-    const cancelled = await placeOrder("u_alice", [{ productId: 3, quantity: 1 }]);
-    db.orders.find((o) => o.id === cancelled.id)!.status = "cancelled";
-    await webhook({ orderId: cancelled.id, paymentId: "pay_late", status: "paid" });
-    expect(db.orders.find((o) => o.id === cancelled.id)?.status).toBe("cancelled");
-    expect(db.orders.find((o) => o.id === cancelled.id)?.paymentId).toBeNull();
+      await webhook({ orderId: dispatched.id, paymentId: "pay_orig", status: "failed" });
+
+      expect(record.status).toBe("dispatched");
+      expect(record.paymentId).toBe("pay_orig");
+      expect(db.users.find((u) => u.id === "u_alice")?.credit).toBe("5.00");
+
+      const cancelled = await placeOrder("u_alice", [{ productId: 3, quantity: 1 }]);
+      db.orders.find((o) => o.id === cancelled.id)!.status = "cancelled";
+      const lateCancelled = await webhook({ orderId: cancelled.id, paymentId: "pay_late", status: "paid" });
+      expect(lateCancelled.status).toBe(200);
+      expect(await lateCancelled.json()).toEqual({ ok: true, ignored: true });
+      expect(db.orders.find((o) => o.id === cancelled.id)?.status).toBe("cancelled");
+      expect(db.orders.find((o) => o.id === cancelled.id)?.paymentId).toBeNull();
+
+      // Exact replay must not create an anomaly; both unexpected payments must be stored and logged.
+      expect(db.paymentAnomalies).toHaveLength(2);
+      expect(db.paymentAnomalies[0]).toMatchObject({
+        orderId: dispatched.id,
+        paymentId: "pay_other",
+        reason: "mismatched_payment_id",
+        orderStatus: "dispatched",
+        existingPaymentId: "pay_orig",
+        existingOrderId: null,
+      });
+      expect(db.paymentAnomalies[1]).toMatchObject({
+        orderId: cancelled.id,
+        paymentId: "pay_late",
+        reason: "order_cancelled",
+        orderStatus: "cancelled",
+        existingPaymentId: null,
+        existingOrderId: null,
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
-  it("rejects applying the same paymentId to a different order", async () => {
-    const first = await placeOrder("u_bob", [{ productId: 1, quantity: 1 }]);
-    const second = await placeOrder("u_alice", [{ productId: 1, quantity: 1 }]);
+  it("acknowledges and records a reused paymentId without applying it to a second order", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const first = await placeOrder("u_bob", [{ productId: 1, quantity: 1 }]);
+      const second = await placeOrder("u_alice", [{ productId: 1, quantity: 1 }]);
 
-    expect((await webhook({ orderId: first.id, paymentId: "pay_shared", status: "paid" })).status).toBe(200);
-    const conflict = await webhook({ orderId: second.id, paymentId: "pay_shared", status: "paid" });
-    expect(conflict.status).toBe(409);
-    expect(db.orders.find((o) => o.id === second.id)?.status).toBe("pending");
+      expect((await webhook({ orderId: first.id, paymentId: "pay_shared", status: "paid" })).status).toBe(200);
+      const reused = await webhook({ orderId: second.id, paymentId: "pay_shared", status: "paid" });
+      expect(reused.status).toBe(200);
+      expect(await reused.json()).toEqual({ ok: true, ignored: true });
+      expect(db.orders.find((o) => o.id === second.id)?.status).toBe("pending");
+      expect(db.orders.find((o) => o.id === second.id)?.paymentId).toBeNull();
+
+      expect(db.paymentAnomalies).toHaveLength(1);
+      expect(db.paymentAnomalies[0]).toMatchObject({
+        orderId: second.id,
+        paymentId: "pay_shared",
+        reason: "payment_id_reused",
+        orderStatus: "pending",
+        existingPaymentId: null,
+        existingOrderId: first.id,
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it("keeps pending orders retryable after a failed webhook", async () => {

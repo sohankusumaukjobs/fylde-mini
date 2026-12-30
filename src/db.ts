@@ -1,4 +1,4 @@
-import type { Order, Product, User } from "./types";
+import type { Order, PaymentAnomaly, Product, User } from "./types";
 
 /**
  * In-memory stand-in for the real Postgres database, so the task runs with no
@@ -11,6 +11,8 @@ export const db = {
   users: [] as User[],
   /** Referred user IDs whose referrer has already received the one-time reward. */
   referralRewards: new Set<string>(),
+  /** Unexpected "paid" webhooks stored for ops review / refund reconciliation. */
+  paymentAnomalies: [] as PaymentAnomaly[],
   nextOrderId: 1,
 };
 
@@ -30,6 +32,7 @@ export function resetDb(): void {
   ];
   db.orders = [];
   db.referralRewards = new Set<string>();
+  db.paymentAnomalies = [];
   db.nextOrderId = 1;
 }
 

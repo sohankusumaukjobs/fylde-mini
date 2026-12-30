@@ -10,7 +10,7 @@ import {
   moneyToPence,
   unitPriceFor,
 } from "./lib/pricing";
-import type { Order, OrderLine } from "./types";
+import type { Order, OrderLine, PaymentAnomaly } from "./types";
 
 type Env = { Variables: { userId: string } };
 
@@ -119,6 +119,24 @@ const webhookSchema = z.object({
   status: z.enum(["paid", "failed"]),
 });
 
+function recordPaymentAnomaly(entry: Omit<PaymentAnomaly, "receivedAt">): void {
+  const anomaly: PaymentAnomaly = { ...entry, receivedAt: new Date() };
+  db.paymentAnomalies.push(anomaly);
+  console.warn(
+    JSON.stringify({
+      level: "warn",
+      event: "payment_anomaly",
+      orderId: anomaly.orderId,
+      paymentId: anomaly.paymentId,
+      reason: anomaly.reason,
+      orderStatus: anomaly.orderStatus,
+      existingPaymentId: anomaly.existingPaymentId,
+      existingOrderId: anomaly.existingOrderId,
+      receivedAt: anomaly.receivedAt.toISOString(),
+    }),
+  );
+}
+
 app.post("/webhooks/payment", async (c) => {
   if (!isValidWebhookSecret(c.req.header("x-webhook-secret"))) {
     return c.json({ error: "Unauthorised" }, 401);
@@ -134,12 +152,21 @@ app.post("/webhooks/payment", async (c) => {
     return c.json({ ok: true });
   }
 
-  // Reject reusing a paymentId that already settled a different order.
-  const paymentAlreadyUsed = db.orders.some(
+  // Acknowledge with 200 (to prevent endless provider retries) while logging & storing
+  // unexpected payments for ops investigation / refund reconciliation.
+  const existingOrderForPayment = db.orders.find(
     (o) => o.id !== order.id && o.paymentId === parsed.data.paymentId,
   );
-  if (paymentAlreadyUsed) {
-    return c.json({ error: "Payment already applied to another order" }, 409);
+  if (existingOrderForPayment) {
+    recordPaymentAnomaly({
+      orderId: order.id,
+      paymentId: parsed.data.paymentId,
+      reason: "payment_id_reused",
+      orderStatus: order.status,
+      existingPaymentId: order.paymentId,
+      existingOrderId: existingOrderForPayment.id,
+    });
+    return c.json({ ok: true, ignored: true });
   }
 
   // Only transition pending -> paid once. Replays never overwrite status/paymentId
@@ -148,6 +175,14 @@ app.post("/webhooks/payment", async (c) => {
     if (order.paymentId === parsed.data.paymentId && (order.status === "paid" || order.status === "dispatched")) {
       return c.json({ ok: true, duplicate: true });
     }
+    recordPaymentAnomaly({
+      orderId: order.id,
+      paymentId: parsed.data.paymentId,
+      reason: order.status === "cancelled" ? "order_cancelled" : "mismatched_payment_id",
+      orderStatus: order.status,
+      existingPaymentId: order.paymentId,
+      existingOrderId: null,
+    });
     return c.json({ ok: true, ignored: true });
   }
 

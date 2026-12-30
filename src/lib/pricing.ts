@@ -107,8 +107,10 @@ export type Totals = {
  * contained in the subtotal, for the invoice - it is not added on top.
  * total = subtotal + delivery. Every value is a string with 2 decimals.
  *
- * VAT is aggregated per VAT-rate bucket (per HMRC VAT Notice 700 s17.5) and
- * computed in exact integer pence so splitting a line cannot cause rounding drift.
+ * VAT is aggregated per VAT-rate bucket and rounded half-up to the nearest penny
+ * in exact integer pence (avoids split-line drift and avoids rounding VAT down,
+ * consistent with HMRC VAT Notice 700, paragraph 17.6 for retailers; paragraph
+ * 17.5's round-down concession applies to invoice traders, not retailers).
  */
 export function computeTotals(
   lines: OrderLine[],
